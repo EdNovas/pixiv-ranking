@@ -1,0 +1,14 @@
+{
+  // Pixiv 每日排行榜小挂件，说明见 README.md
+  "name": "pixiv-ranking",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "account_id": "cc8c155c4445f60b4a0751a8e4ed7f71",
+  "workers_dev": true,
+  "kv_namespaces": [
+    { "binding": "PIXIV_KV", "id": "d4d1fe6a7eb145b4b4e933ace11dbf28" }
+  ],
+  // Pixiv 每天中午（日本时间）左右更新排行榜，每两小时看一次，有新的才写 KV
+  "triggers": { "crons": ["7 */2 * * *"] },
+  "observability": { "enabled": true }
+}

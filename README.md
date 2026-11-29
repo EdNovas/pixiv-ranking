@@ -1,0 +1,28 @@
+# pixiv-ranking
+
+博客侧边栏"Pixiv Top 500"卡片（`https://pixiv.ednovas.xyz/?limit=500`）用的 Cloudflare Worker。
+
+以前这个地址是 VPS（208.87.130.11）上的 mokeyjay/Pixiv-daily-ranking-widget，2022 年 2 月起就没再更新，图片转存在百度的 `pic.rmb.bdstatic.com`，经常加载不出来。现在改成这个 Worker：
+
+- 每两小时从 Pixiv 官方拉一次每日排行榜（`ranking.php?mode=daily&content=illust&format=json`，不用登录），有新榜单才写进 KV（`PIXIV_KV`，键 `ranking`）。
+- 只留全年龄、Pixiv 不对未登录访客打码的作品（`illust_content_type.sexual === 0` 且 `is_masked` 为 false），500 个里大约留下 300 个。
+- 页面是纯 HTML 加几行 JS 的轮播，五秒换一张，鼠标移上去暂停，手机上可以左右滑。
+- 缩略图走 `/img/...`，由 Worker 带上 `Referer: https://www.pixiv.net/` 从 `i.pximg.net` 代取 `c/240x480_80` 尺寸（每张二三十 KB），缓存在 Cloudflare 边缘。
+
+## 地址
+
+- `/?limit=N`：轮播页，N 默认 50，最多是榜单里的数量
+- `/api/ranking.json`：排行榜数据
+- `/img/img-master/img/.../<id>_p0_master1200.jpg`：缩略图代理，只放行这种路径
+
+## 部署
+
+```
+npx wrangler@4.169.1 deploy
+```
+
+wrangler 已经用 OAuth 登录过。`cf workers versions create` 在 Windows 上会报 `spawn EFTYPE`，所以这里用 wrangler。
+
+回滚：`npx wrangler@4.169.1 versions list` 找到上一个版本，再 `npx wrangler@4.169.1 versions deploy <id>@100% -y`。
+
+不想用这个 Worker 了，就从 `wrangler.jsonc` 删掉 `routes` 再部署一次，`pixiv.ednovas.xyz` 会回到原来的 VPS。
