@@ -2,18 +2,21 @@
 //
 // 以前是 VPS 上的 mokeyjay/Pixiv-daily-ranking-widget，2022 年起就不更新了，图片还挂在百度的图床上，经常加载不出来。
 // 现在改成一个 Cloudflare Worker：
-// - 定时（见 wrangler.jsonc 的 crons）从 Pixiv 官方拉每日排行榜，过滤后存进 KV；
+// - 排行榜由同一个仓库的 GitHub Actions 每两小时从 Pixiv 官方拉一次，过滤后提交成 data/ranking.json
+//   （www.pixiv.net 在 Cloudflare 后面，从 Worker 发过去的请求一律 403，所以不能在 Worker 里直接拉）；
+// - Worker 定时（见 wrangler.jsonc 的 crons）读这个文件，有变化才写进 KV；
 // - 页面是纯 HTML + 几行 JS 的轮播，不依赖 jQuery / bootstrap；
 // - 缩略图由 Worker 带上 Pixiv 要求的 Referer 从 i.pximg.net 代取（不带会 403），缓存在 Cloudflare 边缘。
 //
 // 地址：
-//   /?limit=N            轮播页（N 默认 50，最多 500）
+//   /?limit=N            轮播页（N 默认 50，最多是榜单里的数量）
 //   /api/ranking.json    排行榜数据（JSON）
 //   /img/<path>          缩略图代理（只放行排行榜缩略图的路径格式）
 
-const RANKING_URL = 'https://www.pixiv.net/ranking.php?mode=daily&content=illust&format=json&p='
-const MAX_PAGES = 10 // 每页 50 个，最多 500 个
+// 可以用环境变量 DATA_URL 覆盖（本地测试用）
+const DATA_URL = 'https://raw.githubusercontent.com/ednovas/pixiv-ranking/main/data/ranking.json'
 const KV_KEY = 'ranking'
+const MAX_ITEMS = 500
 const THUMB_SIZE = 'c/240x480_80' // 卡片约 240px 宽；这个尺寸每张二三十 KB（480x960 要四百多 KB）
 const DEFAULT_LIMIT = 50
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
@@ -23,85 +26,58 @@ const PIXIV_HEADERS = {
   'Accept-Language': 'zh-CN,zh;q=0.9,ja;q=0.8'
 }
 
-// 排行榜里的缩略图地址，例如
-// https://i.pximg.net/c/480x960/img-master/img/2026/11/27/00/00/27/152526309_p0_master1200.jpg
-const RANKING_URL_RE = /^https:\/\/i\.pximg\.net\/c\/[0-9a-z_]+\/(img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d+_p0_master1200\.jpg)$/
+const PATH_RE = /^img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d+_p0_master1200\.jpg$/
 const IMG_ROUTE_RE = /^\/img\/(img-master\/img\/\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d{2}\/\d+_p0_master1200\.jpg)$/
 
 // ============================================================
-// 拉排行榜
+// 读排行榜（GitHub Actions 生成的 data/ranking.json）
 // ============================================================
 
-// 博客侧边栏用，只留全年龄、Pixiv 不对未登录访客打码的作品
-function isSafe (item) {
-  const t = item.illust_content_type
-  if (!t || Array.isArray(t)) return false
-  if (t.sexual !== 0 || t.lo || t.grotesque || t.violent || t.drug) return false
-  if (item.is_masked) return false
-  return true
-}
-
-function formatDate (d) {
-  const s = String(d || '')
-  return /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6)}` : s
-}
-
-async function fetchRanking () {
+// 文件是自己仓库里的，但还是逐项检查，只留格式对的
+function sanitize (data) {
+  if (!data || !Array.isArray(data.items)) throw new Error('ranking.json has no items')
   const items = []
-  let date = ''
-  for (let p = 1; p <= MAX_PAGES; p++) {
-    const res = await fetch(RANKING_URL + p, { headers: { ...PIXIV_HEADERS, Accept: 'application/json' } })
-    if (!res.ok) {
-      if (p === 1) throw new Error(`Pixiv ranking page 1: HTTP ${res.status}`)
-      break // 后面的页拿不到就用已经拿到的
-    }
-    let data
-    try {
-      data = await res.json()
-    } catch {
-      if (p === 1) throw new Error('Pixiv ranking page 1 is not JSON')
-      break
-    }
-    if (!data || !Array.isArray(data.contents)) {
-      if (p === 1) throw new Error('Pixiv ranking page 1 has no contents')
-      break
-    }
-    if (!date) date = formatDate(data.date)
-    for (const x of data.contents) {
-      if (!isSafe(x)) continue
-      const m = RANKING_URL_RE.exec(x.url || '')
-      if (!m) continue // 受限作品的占位图之类
-      items.push({
-        id: Number(x.illust_id),
-        rank: Number(x.rank),
-        title: String(x.title || ''),
-        user: String(x.user_name || ''),
-        path: m[1]
-      })
-    }
-    if (!data.next) break
+  for (const x of data.items) {
+    if (!x || !Number.isSafeInteger(x.id) || x.id <= 0 || typeof x.path !== 'string' || !PATH_RE.test(x.path)) continue
+    items.push({
+      id: x.id,
+      rank: Number.isFinite(x.rank) ? x.rank : 0,
+      title: String(x.title || '').slice(0, 200),
+      user: String(x.user || '').slice(0, 100),
+      path: x.path
+    })
+    if (items.length >= MAX_ITEMS) break
   }
-  if (!items.length) throw new Error('Pixiv ranking is empty after filtering')
-  return { date, updated: new Date().toISOString(), items }
+  if (!items.length) throw new Error('ranking.json has no usable items')
+  return { date: String(data.date || '').slice(0, 20), updated: String(data.updated || '').slice(0, 40), items }
 }
 
-// 定时任务：拉新榜单，有变化才写 KV（同一天的榜单不重复写）
+async function fetchRanking (env) {
+  const res = await fetch((env && env.DATA_URL) || DATA_URL, {
+    headers: { 'User-Agent': 'pixiv-ranking-worker' },
+    cf: { cacheTtl: 60 }
+  })
+  if (!res.ok) throw new Error(`ranking.json: HTTP ${res.status}`)
+  return sanitize(await res.json())
+}
+
+// 定时任务：读新榜单，有变化才写 KV
 async function refresh (env) {
-  const ranking = await fetchRanking()
+  const ranking = await fetchRanking(env)
   const old = await env.PIXIV_KV.get(KV_KEY, 'json')
-  if (old && old.date === ranking.date && Array.isArray(old.items) && old.items.length === ranking.items.length) {
+  if (old && old.date === ranking.date && old.updated === ranking.updated) {
     return { changed: false, date: ranking.date, count: ranking.items.length }
   }
   await env.PIXIV_KV.put(KV_KEY, JSON.stringify(ranking))
   return { changed: true, date: ranking.date, count: ranking.items.length }
 }
 
-// 请求里读榜单。KV 里还没有（刚部署）就当场拉一次。
+// 请求里读榜单。KV 里还没有（刚部署）就当场读一次。
 // 注意不在模块作用域缓存 Promise：一个请求里创建、另一个请求里等待的 Promise 会被 Workers 丢弃。
 async function getRanking (env, ctx) {
   const stored = await env.PIXIV_KV.get(KV_KEY, 'json')
   if (stored && Array.isArray(stored.items) && stored.items.length) return stored
-  const ranking = await fetchRanking()
+  const ranking = await fetchRanking(env)
   ctx.waitUntil(env.PIXIV_KV.put(KV_KEY, JSON.stringify(ranking)))
   return ranking
 }

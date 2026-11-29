@@ -1,0 +1,46 @@
+name: Update Pixiv ranking
+
+# 每两小时拉一次 Pixiv 每日排行榜，有变化才提交 data/ranking.json。
+# Cloudflare Worker（pixiv.ednovas.xyz）会定时读这个文件。
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/ranking.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ranking
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch ranking
+        run: node scripts/fetch-ranking.mjs
+
+      - name: Commit if changed
+        run: |
+          if [ -z "$(git status --porcelain -- data/ranking.json)" ]; then
+            echo "no change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ranking.json
+          git commit -m "ranking: $(node -p "require('./data/ranking.json').date")"
+          git push
