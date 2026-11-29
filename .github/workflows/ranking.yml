@@ -1,10 +1,12 @@
 name: Update Pixiv ranking
 
-# 每两小时拉一次 Pixiv 每日排行榜，有变化才提交 data/ranking.json。
-# Cloudflare Worker（pixiv.ednovas.xyz）会定时读这个文件。
+# 每天拉一次 Pixiv 每日排行榜，有变化才提交 data/ranking.json。
+# Pixiv 在日本时间中午左右更新榜单，这里定在 UTC 05:17（日本时间 14:17）。
+# 公开仓库用 GitHub 自带的 runner 不占 Actions 分钟数额度。
+# Cloudflare Worker（pixiv.ednovas.xyz）每 6 小时读一次这个文件。
 on:
   schedule:
-    - cron: '17 */2 * * *'
+    - cron: '17 5 * * *'
   workflow_dispatch:
   push:
     branches: [main]
