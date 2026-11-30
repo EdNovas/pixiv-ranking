@@ -4,14 +4,14 @@
 // 现在改成一个 Cloudflare Worker：
 // - 排行榜由同一个仓库的 GitHub Actions 每两小时从 Pixiv 官方拉一次，过滤后提交成 data/ranking.json
 //   （www.pixiv.net 在 Cloudflare 后面，从 Worker 发过去的请求一律 403，所以不能在 Worker 里直接拉）；
-// - Worker 定时（见 wrangler.jsonc 的 crons）读这个文件，有变化才写进 KV；
+// - Worker 每小时（见 wrangler.jsonc 的 crons）读一次这个文件，有变化才写进 KV；
 // - 页面是纯 HTML + 几行 JS 的轮播，不依赖 jQuery / bootstrap；
 // - 缩略图由 Worker 带上 Pixiv 要求的 Referer 从 i.pximg.net 代取（不带会 403），缓存在 Cloudflare 边缘。
 //
 // 地址：
 //   /?limit=N            轮播页（N 默认 50，最多是榜单里的数量）
 //   /api/ranking.json    排行榜数据（JSON）
-//   /img/<path>          缩略图代理（只放行排行榜缩略图的路径格式）
+//   /img/<path>          缩略图代理（只放行当前和前一天榜单里的作品）
 
 // 可以用环境变量 DATA_URL 覆盖（本地测试用）
 const DATA_URL = 'https://raw.githubusercontent.com/ednovas/pixiv-ranking/main/data/ranking.json'
@@ -49,7 +49,8 @@ function sanitize (data) {
     if (items.length >= MAX_ITEMS) break
   }
   if (!items.length) throw new Error('ranking.json has no usable items')
-  return { date: String(data.date || '').slice(0, 20), updated: String(data.updated || '').slice(0, 40), items }
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(data.date)) ? String(data.date) : ''
+  return { date, updated: String(data.updated || '').slice(0, 40), items }
 }
 
 async function fetchRanking (env) {
@@ -68,6 +69,10 @@ async function refresh (env) {
   if (old && old.date === ranking.date && old.updated === ranking.updated) {
     return { changed: false, date: ranking.date, count: ranking.items.length }
   }
+  // 换榜那一刻，浏览器里可能还缓存着旧页面（max-age=600），前一天的缩略图也继续放行
+  if (old && Array.isArray(old.items)) {
+    ranking.prev = old.date !== ranking.date ? old.items.map(x => x.path) : (Array.isArray(old.prev) ? old.prev : [])
+  }
   await env.PIXIV_KV.put(KV_KEY, JSON.stringify(ranking))
   return { changed: true, date: ranking.date, count: ranking.items.length }
 }
@@ -85,11 +90,23 @@ async function getRanking (env, ctx) {
 // ============================================================
 // 缩略图代理
 // ============================================================
-async function proxyImage (path, request, ctx) {
+async function proxyImage (path, request, env, ctx) {
   const cache = caches.default
   const cacheKey = new Request(new URL(request.url).origin + '/img/' + path)
   const hit = await cache.match(cacheKey)
   if (hit) return request.method === 'HEAD' ? new Response(null, hit) : hit
+
+  // 只代理榜单里（含前一天）的作品，不做任意 Pixiv 图片的代理。缓存里只会有放行过的，所以只在未命中时检查
+  let ranking
+  try {
+    ranking = await getRanking(env, ctx)
+  } catch {
+    return new Response('ranking unavailable', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
+  }
+  const allowed = ranking.items.some(x => x.path === path) || (Array.isArray(ranking.prev) && ranking.prev.includes(path))
+  if (!allowed) {
+    return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
+  }
 
   const upstream = await fetch(`https://i.pximg.net/${THUMB_SIZE}/${path}`, {
     headers: PIXIV_HEADERS,
@@ -155,6 +172,7 @@ const PAGE_JS = `
   var cur = -1;
   var timer = null;
   var paused = false;
+  var offscreen = false;
 
   function slide (i) {
     if (slides[i]) return slides[i];
@@ -205,7 +223,7 @@ const PAGE_JS = `
 
   function schedule () {
     clearTimeout(timer);
-    if (paused || document.hidden || D.length < 2) return;
+    if (paused || offscreen || document.hidden || D.length < 2) return;
     timer = setTimeout(function () { show(cur + 1); schedule(); }, 5000);
   }
 
@@ -216,6 +234,13 @@ const PAGE_JS = `
   w.addEventListener('mouseenter', function () { paused = true; schedule(); });
   w.addEventListener('mouseleave', function () { paused = false; schedule(); });
   document.addEventListener('visibilitychange', schedule);
+  // 卡片滚出屏幕就不再轮播、不再预加载下一张
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (es) {
+      offscreen = !es[es.length - 1].isIntersecting;
+      schedule();
+    }).observe(w);
+  }
   document.addEventListener('keydown', function (e) {
     if (e.key === 'ArrowLeft') go(-1);
     if (e.key === 'ArrowRight') go(1);
@@ -295,7 +320,7 @@ async function handleRequest (request, env, ctx) {
   const url = new URL(request.url)
 
   const img = IMG_ROUTE_RE.exec(url.pathname)
-  if (img) return proxyImage(img[1], request, ctx)
+  if (img) return proxyImage(img[1], request, env, ctx)
 
   if (url.pathname === '/' || url.pathname === '/index.html') {
     try {

@@ -1,10 +1,10 @@
-// 拉 Pixiv 官方每日排行榜，过滤后写到 data/ranking.json（GitHub Actions 每两小时跑一次）。
+// 拉 Pixiv 官方每日排行榜，过滤后写到 data/ranking.json（GitHub Actions 每天跑一次）。
 //
 // 为什么不在 Worker 里直接拉：www.pixiv.net 在 Cloudflare 后面，从 Cloudflare Worker 发过去的请求一律 403。
 // 所以排行榜在这里拉，Worker 只读这个文件、代理缩略图。
 //
 // 用法：node scripts/fetch-ranking.mjs
-// 第一页拿不到就报错退出（Actions 里会显示失败），不会覆盖已有的数据。
+// 任何一页重试三次还拿不到就报错退出（Actions 里会显示失败），不会覆盖已有的数据。
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 
@@ -47,12 +47,16 @@ async function main () {
   let total = 0
   for (let p = 1; p <= MAX_PAGES; p++) {
     let data
-    try {
-      data = await fetchPage(p)
-    } catch (e) {
-      if (p === 1) throw e
-      console.warn(`stopping at ${e.message}`) // 后面的页拿不到就用已经拿到的
-      break
+    for (let attempt = 1; ; attempt++) {
+      try {
+        data = await fetchPage(p)
+        break
+      } catch (e) {
+        // 任何一页重试三次还拿不到都算失败：不写文件，Actions 显示失败，不会用半截榜单覆盖已有数据
+        if (attempt >= 3) throw e
+        console.warn(`${e.message}, retry ${attempt}`)
+        await new Promise(r => setTimeout(r, 5000 * attempt))
+      }
     }
     if (!date) date = formatDate(data.date)
     for (const x of data.contents) {

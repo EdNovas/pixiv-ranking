@@ -8,7 +8,7 @@
   "kv_namespaces": [
     { "binding": "PIXIV_KV", "id": "d4d1fe6a7eb145b4b4e933ace11dbf28" }
   ],
-  // GitHub Actions 每天 UTC 05:17 更新 data/ranking.json；Worker 每 6 小时读一次，有新的才写 KV
-  "triggers": { "crons": ["7 */6 * * *"] },
+  // GitHub Actions 每天 UTC 05:17 更新 data/ranking.json；Worker 每小时读一次（Cloudflare 的定时任务不收费），有新的才写 KV
+  "triggers": { "crons": ["37 * * * *"] },
   "observability": { "enabled": true }
 }
