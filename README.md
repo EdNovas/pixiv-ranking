@@ -34,4 +34,4 @@ wrangler 已经用 OAuth 登录过。`cf workers versions create` 在 Windows �
 
 回滚：`npx wrangler@4.169.1 versions list` 找到上一个版本，再 `npx wrangler@4.169.1 versions deploy <id>@100% -y`。
 
-不想用这个 Worker 了，就从 `wrangler.jsonc` 删掉 `routes` 再部署一次，`pixiv.ednovas.xyz` 会回到原来的 VPS。
+`pixiv.ednovas.xyz` 是这个 Worker 的自定义域名（`wrangler.jsonc` 的 `routes`），DNS 记录和证书由 Cloudflare 自动管理。原来指向 VPS 208.87.130.11 的 A 记录 2026-11-29 已经在后台删掉；真要回到旧的 PHP 小挂件，得先从 `routes` 删掉这个域名再部署，然后在 DNS 里重新加一条指向 VPS 的代理 A 记录。

@@ -4,7 +4,10 @@
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "account_id": "cc8c155c4445f60b4a0751a8e4ed7f71",
-  "workers_dev": true,
+  // pixiv.ednovas.xyz 原来是指向 VPS 208.87.130.11 的 A 记录，2026-11-29 已在后台删掉；
+  // 现在用 Workers 自定义域名，DNS 记录和证书由 Cloudflare 自动管理。
+  "routes": [{ "pattern": "pixiv.ednovas.xyz", "custom_domain": true }],
+  "workers_dev": false,
   "kv_namespaces": [
     { "binding": "PIXIV_KV", "id": "d4d1fe6a7eb145b4b4e933ace11dbf28" }
   ],
